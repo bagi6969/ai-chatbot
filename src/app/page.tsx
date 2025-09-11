@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 type Role = "user" | "ai";
 type Message = { role: Role; content: string };
@@ -9,40 +9,81 @@ export default function Home() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [pending, setPending] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
 
   const sendMessage = async () => {
     const prompt = input.trim();
     if (!prompt || pending) return;
 
-    const userMsg: Message = { role: "user", content: prompt };
-    setMessages((prev) => [...prev, userMsg]);
+    setMessages((prev) => [...prev, { role: "user", content: prompt }]);
     setInput("");
     setPending(true);
+
+    const assistantIndex = messages.length + 1;
+    setMessages((prev) => [...prev, { role: "ai", content: "" }]);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
 
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message: prompt }),
+        signal: controller.signal,
       });
 
-      const data = await res.json();
+      if (!res.body) {
+        const data = await res.json().catch(() => ({}));
+        const full = data?.reply || data?.text || `(HTTP ${res.status})`;
+        setMessages((prev) => {
+          const copy = [...prev];
+          copy[assistantIndex] = { role: "ai", content: full };
+          return copy;
+        });
+        return;
+      }
 
-      if (res.ok && data?.text) {
-        setMessages((prev) => [...prev, { role: "ai", content: data.text }]);
-      } else {
-        const errMsg =
-          (data && (data.error as string)) || `HTTP ${res.status} error`;
-        setMessages((prev) => [...prev, { role: "ai", content: ` ${errMsg}` }]);
+      const reader = res.body!.getReader();
+      const decoder = new TextDecoder();
+      let acc = "";
+
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        acc += decoder.decode(value);
+
+        for (const ch of acc) {
+          await new Promise((r) => setTimeout(r, 20));
+          setMessages((prev) => {
+            const copy = [...prev];
+            copy[assistantIndex] = {
+              role: "ai",
+              content: (copy[assistantIndex].content || "") + ch,
+            };
+            return copy;
+          });
+        }
+
+        acc = "";
       }
     } catch (e: any) {
-      setMessages((prev) => [
-        ...prev,
-        { role: "ai", content: ` Request failed: ${e?.message || e}` },
-      ]);
+      const msg =
+        e?.name === "AbortError"
+          ? "Canceled."
+          : `Request failed: ${e?.message || e}`;
+      setMessages((prev) => {
+        const copy = [...prev];
+        copy[assistantIndex] = { role: "ai", content: `⚠️ ${msg}` };
+        return copy;
+      });
     } finally {
       setPending(false);
+      abortRef.current = null;
     }
+  };
+
+  const cancel = () => {
+    abortRef.current?.abort();
   };
 
   return (
@@ -56,7 +97,7 @@ export default function Home() {
       }}
     >
       <h1 style={{ fontSize: 24, fontWeight: 700, marginBottom: 16 }}>
-        Gemini Chatbot
+        Gemini Chatbot (Streaming)
       </h1>
 
       <div
@@ -89,6 +130,7 @@ export default function Home() {
             <strong>{m.role === "user" ? "You" : "AI"}:</strong> {m.content}
           </div>
         ))}
+
         {pending && (
           <div
             style={{
@@ -98,7 +140,10 @@ export default function Home() {
               marginTop: 8,
             }}
           >
-            AI is thinking…
+            AI is typing…{" "}
+            <button onClick={cancel} style={{ marginLeft: 8 }}>
+              Cancel
+            </button>
           </div>
         )}
       </div>
