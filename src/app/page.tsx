@@ -5,12 +5,29 @@ import { useRef, useState } from "react";
 type Role = "user" | "ai";
 type Message = { role: Role; content: string };
 
+async function* streamText(rs: ReadableStream<Uint8Array>) {
+  const reader = rs.getReader();
+  const decoder = new TextDecoder();
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) yield decoder.decode(value, { stream: true });
+    }
+    const tail = decoder.decode();
+    if (tail) yield tail;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export default function Home() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [pending, setPending] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
+  // keep your context builder as-is
   function buildContextFromLast10(history: Message[]) {
     const last10 = history.slice(-10);
     const MAX_PER_MSG = 800;
@@ -29,13 +46,19 @@ export default function Home() {
     const prompt = input.trim();
     if (!prompt || pending) return;
 
-    const withUser = [...messages, { role: "user" as const, content: prompt }];
+    const withUser: Message[] = [
+      ...messages,
+      { role: "user", content: prompt },
+    ];
 
-    setMessages(withUser); // optimistic UI
+    setMessages(withUser);
     setInput("");
     setPending(true);
 
     const context = buildContextFromLast10(withUser);
+
+    const aiIndex = withUser.length;
+    setMessages((prev) => [...prev, { role: "ai", content: "" }]);
 
     const ac = new AbortController();
     abortRef.current = ac;
@@ -44,31 +67,63 @@ export default function Home() {
       const res = await fetch("/api/chat?v=2", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          message: prompt,
-          context,
-        }),
+        body: JSON.stringify({ message: prompt, context }),
         signal: ac.signal,
       });
 
-      const data = await res.json().catch(() => ({}));
-      const full = data?.reply ?? data?.text ?? `(HTTP ${res.status})`;
+      if (!res.ok) {
+        const isJSON = res.headers
+          .get("content-type")
+          ?.includes("application/json");
+        const errText = isJSON
+          ? (await res.json())?.error ?? `(HTTP ${res.status})`
+          : await res.text();
+        setMessages((prev) => {
+          const next = [...prev];
+          next[aiIndex] = { role: "ai", content: ` ${errText}` };
+          return next;
+        });
+        return;
+      }
 
-      setMessages((prev) => [...prev, { role: "ai", content: full }]);
+      if (!res.body) {
+        const fallback = await res.text();
+        setMessages((prev) => {
+          const next = [...prev];
+          next[aiIndex] = {
+            role: "ai",
+            content: fallback || `(HTTP ${res.status})`,
+          };
+          return next;
+        });
+        return;
+      }
+
+      // --- STREAM WITH JS YIELD ---
+      for await (const chunk of streamText(res.body)) {
+        setMessages((prev) => {
+          const next = [...prev];
+          const curr = next[aiIndex]?.content ?? "";
+          next[aiIndex] = { role: "ai", content: curr + chunk };
+          return next;
+        });
+      }
     } catch (e: any) {
       if (e?.name === "AbortError") {
-        setMessages((prev) => [
-          ...prev,
-          { role: "ai", content: " Request cancelled." },
-        ]);
+        setMessages((prev) => {
+          const next = [...prev];
+          next[aiIndex] = { role: "ai", content: "⏹ Request cancelled." };
+          return next;
+        });
       } else {
-        setMessages((prev) => [
-          ...prev,
-          {
+        setMessages((prev) => {
+          const next = [...prev];
+          next[aiIndex] = {
             role: "ai",
-            content: ` Request failed: ${e?.message || String(e)}`,
-          },
-        ]);
+            content: ` ${e?.message || String(e)}`,
+          };
+          return next;
+        });
       }
     } finally {
       setPending(false);
@@ -76,9 +131,7 @@ export default function Home() {
     }
   };
 
-  const cancel = () => {
-    abortRef.current?.abort();
-  };
+  const cancel = () => abortRef.current?.abort();
 
   return (
     <main
@@ -91,7 +144,7 @@ export default function Home() {
       }}
     >
       <h1 style={{ fontSize: 24, fontWeight: 700, marginBottom: 16 }}>
-        Gemini Chatbot
+        Gemini Chatbot (Streaming)
       </h1>
 
       <div
