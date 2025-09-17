@@ -27,19 +27,12 @@ export default function Home() {
   const [pending, setPending] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
-  // keep your context builder as-is
-  function buildContextFromLast10(history: Message[]) {
+  function buildContextTurnsFromLast10(history: Message[]) {
     const last10 = history.slice(-10);
-    const MAX_PER_MSG = 800;
-    const lines = last10.map((m) => {
-      const who = m.role === "ai" ? "Assistant" : "User";
-      const txt = m.content.trim();
-      const clipped =
-        txt.length > MAX_PER_MSG ? txt.slice(0, MAX_PER_MSG) + "…" : txt;
-      return `${who}: ${clipped}`;
-    });
-    const ctx = lines.join("\n").slice(0, 8000);
-    return `Conversation (last 10 turns):\n${ctx}\n\nUse ONLY this conversation as context.`;
+    return last10.map((m) => ({
+      role: m.role === "ai" ? ("bot" as const) : ("user" as const),
+      parts: [{ text: m.content.trim() }],
+    }));
   }
 
   const sendMessage = async () => {
@@ -55,7 +48,7 @@ export default function Home() {
     setInput("");
     setPending(true);
 
-    const context = buildContextFromLast10(withUser);
+    const contextTurns = buildContextTurnsFromLast10(withUser);
 
     const aiIndex = withUser.length;
     setMessages((prev) => [...prev, { role: "ai", content: "" }]);
@@ -67,7 +60,7 @@ export default function Home() {
       const res = await fetch("/api/chat?v=2", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ message: prompt, context }),
+        body: JSON.stringify({ message: prompt, contextTurns }),
         signal: ac.signal,
       });
 
@@ -80,7 +73,7 @@ export default function Home() {
           : await res.text();
         setMessages((prev) => {
           const next = [...prev];
-          next[aiIndex] = { role: "ai", content: ` ${errText}` };
+          next[aiIndex] = { role: "ai", content: `${errText}` };
           return next;
         });
         return;
@@ -99,7 +92,7 @@ export default function Home() {
         return;
       }
 
-      // --- STREAM WITH JS YIELD ---
+      // STREAM
       for await (const chunk of streamText(res.body)) {
         setMessages((prev) => {
           const next = [...prev];
@@ -112,7 +105,7 @@ export default function Home() {
       if (e?.name === "AbortError") {
         setMessages((prev) => {
           const next = [...prev];
-          next[aiIndex] = { role: "ai", content: "⏹ Request cancelled." };
+          next[aiIndex] = { role: "ai", content: " Request cancelled." };
           return next;
         });
       } else {

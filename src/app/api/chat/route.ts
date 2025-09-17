@@ -5,20 +5,25 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!);
-const MODEL = "gemini-1.5-flash"; 
+const MODEL = "gemini-1.5-flash";
 
-function buildPrompt(context: string | undefined, message: string) {
-  const sys = context?.trim()
-    ? `Context: ${context.trim()}\nUse only this context to answer.`
-    : "No additional context provided.";
-  return `${sys}\n\nUser: ${message.trim()}`;
+// map your roles → Gemini roles
+function toGeminiRole(role: "user" | "bot") {
+  return role === "bot" ? "model" : "user";
 }
+
+type Turn = {
+  role: "user" | "bot";
+  parts: Array<{ text: string }>;
+};
 
 export async function POST(req: NextRequest) {
   try {
-    const { message, context } = (await req.json()) as {
-      message?: string; context?: string;
+    const { message, contextTurns } = (await req.json()) as {
+      message?: string;
+      contextTurns?: Turn[];
     };
+
     if (!message?.trim()) {
       return new Response(JSON.stringify({ error: "Missing 'message'." }), {
         status: 400,
@@ -26,34 +31,42 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    const model = genAI.getGenerativeModel({ model: MODEL });
-    const prompt = buildPrompt(context, message);
+    // build structured contents for Gemini
+    const contents = [
+      ...(Array.isArray(contextTurns) ? contextTurns : []).map((t) => ({
+        role: toGeminiRole(t.role) as "user" | "model",
+        parts: (t.parts || []).map((p) => ({ text: String(p.text ?? "") })),
+      })),
+      // current user message as the last turn
+      { role: "user" as const, parts: [{ text: message.trim() }] },
+    ];
 
-    // stream from Gemini and forward bytes
+    const model = genAI.getGenerativeModel({ model: MODEL });
+
     const streamResult = await model.generateContentStream({
-      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      contents,
       generationConfig: { temperature: 0.2, maxOutputTokens: 2048 },
     });
 
     const encoder = new TextEncoder();
     const readable = new ReadableStream<Uint8Array>({
-     async start(controller) {
-  try {
-    for await (const chunk of streamResult.stream) {
-      const piece = chunk.text();
-      if (piece) {
-      for (const char of piece) {
-          controller.enqueue(encoder.encode(char));
-          await new Promise(r => setTimeout(r, 30));
-        }
-      }
-    }
-    controller.close();
-  } catch (e) {
-    controller.error(e);
-  }
-}
+      async start(controller) {
+        try {
+          for await (const chunk of streamResult.stream) {
+            const piece = chunk.text();
+            if (!piece) continue;
 
+            // optional slow-typing throttle (30ms/char)
+            for (const ch of piece) {
+              controller.enqueue(encoder.encode(ch));
+              await new Promise((r) => setTimeout(r, 30));
+            }
+          }
+          controller.close();
+        } catch (e) {
+          controller.error(e);
+        }
+      },
     });
 
     return new Response(readable, {
