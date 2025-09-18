@@ -12,6 +12,10 @@ function toGeminiRole(role: "user" | "bot") {
   return role === "bot" ? "model" : "user";
 }
 
+const groundingTool = {
+  googleSearch: {},
+};
+
 type Turn = {
   role: "user" | "bot";
   parts: Array<{ text: string }>;
@@ -45,16 +49,21 @@ export async function POST(req: NextRequest) {
 
     const streamResult = await model.generateContentStream({
       contents,
+       tools: [{ googleSearchRetrieval: {} }],  
       generationConfig: { temperature: 0.2, maxOutputTokens: 2048 },
     });
 
     const encoder = new TextEncoder();
+    let lastChunk: any = null;
+
     const readable = new ReadableStream<Uint8Array>({
       async start(controller) {
         try {
           for await (const chunk of streamResult.stream) {
             const piece = chunk.text();
             if (!piece) continue;
+            
+            lastChunk = chunk;
 
             // optional slow-typing throttle (30ms/char)
             for (const ch of piece) {
