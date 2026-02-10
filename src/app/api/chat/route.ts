@@ -6,7 +6,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!);
-// Use 2.5 if you can; fall back to 1.5 if needed.
+
 const MODEL = "gemini-2.5-flash";
 
 function toGeminiRole(role: "user" | "bot") {
@@ -45,13 +45,13 @@ export async function POST(req: NextRequest) {
       const encoder = new TextEncoder();
       let lastChunk: any = null;
 
-      // Build the request; type-escape so TS won’t block `googleSearch`
+
       const reqObj: any = {
         contents,
         generationConfig: { temperature: 0.2, maxOutputTokens: 2048 },
       };
       if (enableGrounding) {
-        // Newer SDKs support this; older typings may not, hence the `any`.
+        
         reqObj.tools = [{ googleSearch: {} }];
       }
 
@@ -65,7 +65,7 @@ export async function POST(req: NextRequest) {
               const piece = chunk.text();
               if (!piece) continue;
 
-              // slow typing feel (adjust 30ms to taste)
+              // slow typing feel (adjust time
               for (const ch of piece) {
                 controller.enqueue(encoder.encode(ch));
                 await new Promise((r) => setTimeout(r, 30));
@@ -126,7 +126,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // Try with grounding if requested; on “not supported”, retry without tools
+    // Try with grounding if requested
     if (useGrounding) {
       try {
         return await streamOnce(true);
